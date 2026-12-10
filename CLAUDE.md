@@ -27,7 +27,7 @@ instalar-hexadesk.bat        instala/atualiza/repara/desinstala (polyglot .bat +
 build/hexadesk.config.json   nome, empresa, repositorio (sem servidor/chave)
 build/aplicar-marca.ps1      aplica TODAS as mudancas no fonte oficial do RustDesk
 build/hexadesk-build.yml     workflow de build (copiado para o branch build/<versao>)
-build/gerar-variante.ps1     gera copia com outro nome (ex.: ZuperDesk, o piloto)
+build/gerar-variante.ps1     gera copia com outro nome de aplicativo
 build/gerar-instaladores.ps1 gera instalar-hexadesk-cliente/-suporte.exe, silenciosos
 build/instalador-exe/        lancador C# (.bat embutido -> .exe que pede admin), compilado com o csc do Windows
 .github/workflows/hexadesk-sync.yml   verifica todo dia se saiu RustDesk novo
@@ -172,9 +172,3 @@ Para ver a lista completa de cenários de teste, consulte a seção 6 do README.
 - Assinatura de código (certificado A1 da empresa num passo do build) para evitar alertas do SmartScreen.
 - Migrar os clientes que ainda usam o `.bat` antigo com a senha em texto puro.
 - Endurecimento do servidor (seção 7).
-
-## 9. Piloto ZuperDesk
-
-O ZuperDesk é uma variante gerada deste projeto, usada para validar tudo antes do HexaDesk: repositório `hexadesenv2/ZuperDesk`, cópia local em `C:\Users\Hexa\Documents\ZuperDesk`. Ele foi validado até a release `zuperdesk-1.5.5-r3`: build, instalação nos modos Cliente e Suporte, e perfil no registro.
-
-Toda correção feita em um projeto deve ser feita no outro, mantendo os dois idênticos exceto pelos nomes.

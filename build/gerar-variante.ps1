@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Gera uma copia deste projeto com outro nome de aplicativo (ex.: ZuperDesk).
+  Gera uma copia deste projeto com outro nome de aplicativo.
 
 .DESCRIPTION
   Copia esta pasta do projeto para -Destino trocando, em todos os arquivos de
@@ -12,8 +12,8 @@
   O resultado e uma pasta pronta para ser a raiz de um repositorio GitHub.
 
 .EXAMPLE
-  .\gerar-variante.ps1 -Nome ZuperDesk -Empresa ZuperDesk -Dono meuusuario `
-      -Marca C:\marcas\zuperdesk -Destino C:\src\zuperdesk
+  .\gerar-variante.ps1 -Nome OutroDesk -Empresa OutraEmpresa -Dono meuusuario `
+      -Marca C:\marcas\outrodesk -Destino C:\src\outrodesk
 #>
 [CmdletBinding()]
 param(

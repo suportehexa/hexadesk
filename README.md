@@ -46,7 +46,7 @@ hexadesk/                             <- raiz do repositório GitHub "hexadesk"
 │   ├── hexadesk-build.yml            <- workflow de build (copiado para o branch de build)
 │   ├── gerar-instaladores.ps1        <- gera os instaladores silenciosos de Cliente e Suporte (.exe)
 │   ├── instalador-exe/               <- lançador C# que transforma um .bat em .exe (pede administrador)
-│   └── gerar-variante.ps1            <- gera uma cópia com outro nome (ex.: ZuperDesk, para testes)
+│   └── gerar-variante.ps1            <- gera uma cópia com outro nome de aplicativo
 ├── .github/workflows/
 │   └── hexadesk-sync.yml             <- verifica diariamente se saiu RustDesk novo
 └── testes/
@@ -213,7 +213,6 @@ Regras novas incorporadas:
    - O instalador interno do RustDesk copia a pasta **sem renomear** o exe, mas atalhos, serviço e desinstalador apontam para `HexaDesk.exe`.
    - O oficial só funciona porque o Windows não diferencia `rustdesk.exe` de `RustDesk.exe`.
    - Por isso o `aplicar-marca.ps1` empacota o instalador já com `HexaDesk.exe`. O passo do MSI, que não usamos, continua com `rustdesk.exe`, do qual depende.
-   - Esse problema foi encontrado no teste real do ZuperDesk.
 10. **Processo auxiliar com nome próprio** (`RuntimeBroker_hexadesk.exe`). O RustDesk encerra esse processo **pelo nome** ao instalar ou desinstalar. Com o nome padrão, derrubaria o de outro RustDesk.
 11. **Desinstalação sem resíduos.** O `/desinstalar` remove também o que o desinstalador oficial removeria, mesmo quando ele não pode rodar (exe ausente ou instalação interrompida): serviço da nossa pasta, registro, atalhos, `hexadesk://` e regra de firewall. Somente nomes exatos do HexaDesk.
 12. **Independente do idioma do Windows.** Grupos e contas são verificados por SID ou papel interno (`S-1-5-32-544`, `WindowsBuiltInRole`), nunca pelo nome "Administrators", que no Windows em português é "Administradores".
