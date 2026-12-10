@@ -1,0 +1,109 @@
+# Acompanha o RustDesk oficial: todo dia verifica se saiu versao nova e, se
+# saiu, gera o fonte com a marca HexaDesk e envia para o branch build/<versao>,
+# o que dispara o hexadesk-build.yml (compila e publica a release).
+#
+# Requisitos no repositorio (Settings > Secrets and variables > Actions):
+#   secret HEXA_PAT = token fine-grained deste repositorio com
+#                     "Contents: Read and write" e "Workflows: Read and write".
+#   (o GITHUB_TOKEN nao pode enviar arquivos de workflow nem disparar outro workflow)
+#   secrets HX_SERVIDOR e HX_CHAVE = endereco do servidor e chave publica, embutidos
+#                     so na compilacao (nunca ficam no codigo nem na release).
+name: HexaDesk - sincronizar com RustDesk
+
+on:
+  schedule:
+    - cron: "0 9 * * *"   # todo dia 06:00 (Brasilia)
+  workflow_dispatch:
+    inputs:
+      versao_rustdesk:
+        description: "Versao RustDesk (vazio = ultima release oficial)"
+        required: false
+      revisao:
+        description: "Revisao HexaDesk (aumente para republicar a mesma versao do RustDesk, ex.: troca de icone)"
+        default: "1"
+      forcar:
+        description: "Recompilar mesmo se a release ja existir"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sincronizar:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout HexaDesk
+        uses: actions/checkout@v4
+        with:
+          path: hexa
+
+      - name: Descobrir versao
+        id: v
+        shell: pwsh
+        run: |
+          $rd = '${{ inputs.versao_rustdesk }}'
+          if (-not $rd) { $rd = (gh api repos/rustdesk/rustdesk/releases/latest --jq .tag_name).Trim() }
+          $rd = $rd.TrimStart('v')
+          if ($rd -notmatch '^\d+\.\d+\.\d+$') { throw "Versao RustDesk invalida: '$rd'" }
+          $rev = '${{ inputs.revisao }}'; if (-not $rev) { $rev = '1' }
+          $tag = "hexadesk-$rd-r$rev"
+          gh release view $tag -R $env:REPO *> $null
+          $existe = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
+          $pular = $existe -and ('${{ inputs.forcar }}' -ne 'true')
+          "rd=$rd"         >> $env:GITHUB_OUTPUT
+          "tag=$tag"       >> $env:GITHUB_OUTPUT
+          "versao=$rd.$rev" >> $env:GITHUB_OUTPUT
+          "pular=$pular"   >> $env:GITHUB_OUTPUT
+          Write-Host "RustDesk $rd -> $tag (ja existe: $existe, pular: $pular)"
+
+      - name: Baixar fonte oficial do RustDesk
+        if: steps.v.outputs.pular != 'True'
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git clone --depth 1 --branch ${{ steps.v.outputs.rd }} --recurse-submodules --shallow-submodules https://github.com/rustdesk/rustdesk.git src
+          if ($LASTEXITCODE) { throw 'Falha no clone' }
+
+      - name: Aplicar marca
+        if: steps.v.outputs.pular != 'True'
+        shell: pwsh
+        run: ./hexa/build/aplicar-marca.ps1 -Origem ./src
+
+      - name: Enviar branch build/*
+        if: steps.v.outputs.pular != 'True'
+        shell: pwsh
+        env:
+          HEXA_PAT: ${{ secrets.HEXA_PAT }}
+        run: |
+          if (-not $env:HEXA_PAT) { throw 'Secret HEXA_PAT nao configurado.' }
+          $cfg = Get-Content ./hexa/build/hexadesk.config.json -Raw | ConvertFrom-Json
+          Set-Location src
+          # Fonte "achatado" (sem historico nem submodulo) - o hbb_common alterado vai junto.
+          # Lista dos arquivos do fonte oficial (ainda no disco) para conferir depois do add.
+          $oficial = @(git ls-files) + @(git -C libs/hbb_common ls-files | ForEach-Object { "libs/hbb_common/$_" })
+          $oficial = @($oficial | Where-Object { $_ -ne '.gitmodules' -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+          Remove-Item -Recurse -Force .git, libs/hbb_common/.git, .gitmodules -ErrorAction SilentlyContinue
+          [ordered]@{
+            tag = '${{ steps.v.outputs.tag }}'; versao = '${{ steps.v.outputs.versao }}'
+            versao_rustdesk = '${{ steps.v.outputs.rd }}'; nome = $cfg.nome
+          } | ConvertTo-Json | Set-Content hexadesk-release.json -Encoding utf8
+          $branch = 'build/${{ steps.v.outputs.versao }}'
+          git init -q -b $branch
+          git config user.name 'hexadesk-bot'
+          git config user.email 'hexadesk-bot@users.noreply.github.com'
+          # -f: o RustDesk versiona arquivos que o proprio .gitignore ignora (ex.: todo *png).
+          # O clone e novo: tudo no disco e o fonte oficial + a marca.
+          git add -A -f
+          $novo = [Collections.Generic.HashSet[string]]::new([string[]]@(git ls-files))
+          $faltando = @($oficial | Where-Object { -not $novo.Contains($_) })
+          if ($faltando.Count) { throw "Arquivos do fonte oficial fora do commit ($($faltando.Count)): $($faltando[0..9] -join ', ')" }
+          Write-Host "Conferido: $($oficial.Count) arquivos do fonte oficial no commit."
+          git commit -q -m "HexaDesk ${{ steps.v.outputs.versao }} (RustDesk ${{ steps.v.outputs.rd }})"
+          git push --force "https://x-access-token:$($env:HEXA_PAT)@github.com/$($env:REPO).git" "HEAD:refs/heads/$branch"
+          if ($LASTEXITCODE) { throw 'Falha no push' }
+          Write-Host "Enviado $branch - o build comeca em seguida (aba Actions)."

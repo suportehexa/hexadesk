@@ -1,0 +1,98 @@
+# Copiado pelo aplicar-marca.ps1 para .github/workflows/ do branch build/<versao>.
+# Roda quando o hexadesk-sync.yml envia (push) um branch build/*.
+# Compila o HexaDesk para Windows com o workflow oficial do RustDesk (ja enxugado)
+# e publica a release + manifesto hexadesk.json.
+name: HexaDesk - build Windows
+
+on:
+  push:
+    branches: ["build/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ler.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: hexadesk-release.json
+          sparse-checkout-cone-mode: false
+      - name: Conferir secrets do servidor
+        env:
+          HX_SERVIDOR: ${{ secrets.HX_SERVIDOR }}
+          HX_CHAVE: ${{ secrets.HX_CHAVE }}
+        run: |
+          if [ -z "$HX_SERVIDOR" ] || [ -z "$HX_CHAVE" ]; then
+            echo '::error::Configure os secrets HX_SERVIDOR e HX_CHAVE (Settings > Secrets and variables > Actions).'
+            exit 1
+          fi
+      - id: ler
+        run: echo "tag=$(jq -r .tag hexadesk-release.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: preparar
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: ${{ needs.preparar.outputs.tag }}
+      publish-update-metadata: false
+
+  publicar:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: hexadesk-release.json
+          sparse-checkout-cone-mode: false
+
+      - name: Renomear executavel, gerar manifesto e publicar
+        shell: bash
+        run: |
+          set -euo pipefail
+          r=hexadesk-release.json
+          TAG=$(jq -r .tag $r); VERSAO=$(jq -r .versao $r); VERSAO_RD=$(jq -r .versao_rustdesk $r)
+          NOME=$(jq -r .nome $r)
+          mkdir out && cd out
+
+          gh release download "$TAG" -R "$REPO" -p 'rustdesk-*-x86_64.exe'
+          original=$(ls rustdesk-*-x86_64.exe | head -1)
+          exe="${NOME}-${VERSAO}-x86_64.exe"
+          mv "$original" "$exe"
+          sha=$(sha256sum "$exe" | cut -d' ' -f1)
+
+          # Instalador atual (branch padrao) publicado junto: e a fonte da auto-atualizacao do script.
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$REPO/contents/instalar-hexadesk.bat" > instalar-hexadesk.bat
+          sha_bat=$(sha256sum instalar-hexadesk.bat | cut -d' ' -f1)
+
+          base="https://github.com/$REPO/releases/download/$TAG"
+          jq -n \
+            --arg nome "$NOME" --arg versao "$VERSAO" --arg rd "$VERSAO_RD" \
+            --arg url "$base/$exe" --arg sha "$sha" \
+            --arg surl "$base/instalar-hexadesk.bat" --arg ssha "$sha_bat" \
+            --arg data "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{nome:$nome, versao:$versao, versao_rustdesk:$rd, url:$url, sha256:$sha,
+              script_url:$surl, script_sha256:$ssha, publicado:$data}' \
+            > hexadesk.json
+          cat hexadesk.json
+
+          gh release upload "$TAG" "$exe" instalar-hexadesk.bat hexadesk.json --clobber -R "$REPO"
+
+          # Remove os arquivos "rustdesk-*" gerados pelo build oficial para nao confundir.
+          for a in $(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' | grep '^rustdesk-' || true); do
+            gh release delete-asset "$TAG" "$a" -y -R "$REPO"
+          done
+
+          gh release edit "$TAG" -R "$REPO" --prerelease=false --latest \
+            --title "$NOME $VERSAO" \
+            --notes "$NOME $VERSAO (baseado no RustDesk $VERSAO_RD). Instale/atualize com instalar-hexadesk.bat."

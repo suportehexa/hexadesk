@@ -1,0 +1,3 @@
+# O .bat e publicado e baixado pelas maquinas como esta no repositorio:
+# precisa manter CRLF (Windows), sem conversao do git.
+*.bat -text
