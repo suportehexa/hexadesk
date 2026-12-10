@@ -46,6 +46,8 @@ jobs:
   publicar:
     needs: build
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.pub.outputs.commit }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -56,6 +58,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Renomear executavel, gerar manifesto e publicar
+        id: pub
         shell: bash
         run: |
           set -euo pipefail
@@ -70,29 +73,62 @@ jobs:
           mv "$original" "$exe"
           sha=$(sha256sum "$exe" | cut -d' ' -f1)
 
-          # Instalador atual (branch padrao) publicado junto: e a fonte da auto-atualizacao do script.
+          # Script de manutencao (fonte da auto-atualizacao do script nas maquinas):
+          # o instalar-hexadesk.bat do branch padrao, fixado no commit atual. Nao vai
+          # para a release: a URL "raw" do commit e imutavel e o repositorio e publico.
+          PADRAO=$(gh api "repos/$REPO" --jq .default_branch)
+          COMMIT=$(gh api "repos/$REPO/commits/$PADRAO" --jq .sha)
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          surl="https://raw.githubusercontent.com/$REPO/$COMMIT/instalar-hexadesk.bat"
           gh api -H "Accept: application/vnd.github.raw" \
-            "repos/$REPO/contents/instalar-hexadesk.bat" > instalar-hexadesk.bat
+            "repos/$REPO/contents/instalar-hexadesk.bat?ref=$COMMIT" > instalar-hexadesk.bat
           sha_bat=$(sha256sum instalar-hexadesk.bat | cut -d' ' -f1)
+          # Confere que o endereco publico entrega exatamente o mesmo arquivo.
+          sha_raw=$(curl -fsSL --retry 3 "$surl" | sha256sum | cut -d' ' -f1)
+          if [ "$sha_raw" != "$sha_bat" ]; then echo "::error::$surl nao confere ($sha_raw x $sha_bat)"; exit 1; fi
+          rm instalar-hexadesk.bat
 
           base="https://github.com/$REPO/releases/download/$TAG"
           jq -n \
             --arg nome "$NOME" --arg versao "$VERSAO" --arg rd "$VERSAO_RD" \
             --arg url "$base/$exe" --arg sha "$sha" \
-            --arg surl "$base/instalar-hexadesk.bat" --arg ssha "$sha_bat" \
+            --arg surl "$surl" --arg ssha "$sha_bat" \
             --arg data "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{nome:$nome, versao:$versao, versao_rustdesk:$rd, url:$url, sha256:$sha,
               script_url:$surl, script_sha256:$ssha, publicado:$data}' \
             > hexadesk.json
           cat hexadesk.json
 
-          gh release upload "$TAG" "$exe" instalar-hexadesk.bat hexadesk.json --clobber -R "$REPO"
+          gh release upload "$TAG" "$exe" hexadesk.json --clobber -R "$REPO"
 
-          # Remove os arquivos "rustdesk-*" gerados pelo build oficial para nao confundir.
-          for a in $(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' | grep '^rustdesk-' || true); do
+          # Remove os arquivos "rustdesk-*" gerados pelo build oficial para nao confundir
+          # (e o .bat que releases antigas publicavam, se for uma republicacao).
+          for a in $(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' | grep -E '^rustdesk-|^instalar-hexadesk\.bat$' || true); do
             gh release delete-asset "$TAG" "$a" -y -R "$REPO"
           done
 
           gh release edit "$TAG" -R "$REPO" --prerelease=false --latest \
             --title "$NOME $VERSAO" \
-            --notes "$NOME $VERSAO (baseado no RustDesk $VERSAO_RD). Instale/atualize com instalar-hexadesk.bat."
+            --notes "$NOME $VERSAO (baseado no RustDesk $VERSAO_RD). Instale com instalar-hexadesk-cliente.exe ou instalar-hexadesk-suporte.exe; depois a atualizacao e automatica."
+
+  # Instaladores silenciosos de Cliente e Suporte (.exe), gerados do mesmo commit
+  # do script de manutencao e anexados a release. Uma falha aqui nao impede a
+  # atualizacao das maquinas (o manifesto ja foi publicado).
+  instaladores:
+    needs: [preparar, publicar]
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.publicar.outputs.commit }}
+
+      - name: Gerar e anexar os instaladores
+        shell: pwsh
+        run: |
+          ./build/gerar-instaladores.ps1 -Destino ./instaladores
+          $tag = '${{ needs.preparar.outputs.tag }}'
+          gh release upload $tag ./instaladores/instalar-hexadesk-cliente.exe ./instaladores/instalar-hexadesk-suporte.exe --clobber -R $env:REPO
+          if ($LASTEXITCODE) { throw 'Falha ao anexar os instaladores na release.' }

@@ -34,7 +34,7 @@ if ((Test-Path -LiteralPath $Destino) -and (Get-ChildItem -LiteralPath $Destino 
 }
 
 $minusculo = $Nome.ToLower()
-$textos = '.bat', '.ps1', '.yml', '.yaml', '.json', '.md', '.txt', '.gitignore'
+$textos = '.bat', '.ps1', '.yml', '.yaml', '.json', '.md', '.txt', '.gitignore', '.cs', '.manifest'
 $ignorar = 'foto-antes.json', 'CLAUDE.md'
 
 Get-ChildItem -LiteralPath $origem -Recurse -File -Force | Where-Object { $ignorar -notcontains $_.Name } | ForEach-Object {

@@ -1,7 +1,7 @@
 # HexaDesk: RustDesk com marca própria, instalação isolada e atualização automática
 
 O HexaDesk é o cliente RustDesk compilado com o nome **HexaDesk**, ícone próprio e o servidor da empresa já embutido e travado. O endereço e a chave do servidor ficam só nos GitHub Secrets, nunca no repositório.
-Um único `instalar-hexadesk.bat` instala, atualiza, repara ou desinstala o HexaDesk. Ele nunca toca em outro RustDesk que exista na máquina.
+Os instaladores `instalar-hexadesk-cliente.exe` e `instalar-hexadesk-suporte.exe` (na release) instalam sem perguntas; o script `instalar-hexadesk.bat` instala, atualiza, repara ou desinstala o HexaDesk e é o que mantém as máquinas atualizadas. Nada disso toca em outro RustDesk que exista na máquina.
 
 ---
 
@@ -34,7 +34,7 @@ Assim o HexaDesk nunca se "atualiza" para o RustDesk comum. Quem atualiza é só
 
 ```
 hexadesk/                             <- raiz do repositório GitHub "hexadesk"
-├── instalar-hexadesk.bat             <- o ÚNICO arquivo entregue ao cliente/suporte
+├── instalar-hexadesk.bat             <- script principal (manutenção/atualização; base dos instaladores)
 ├── marca/
 │   ├── icone.ico                     <- ícone (multi-tamanho, com 256x256). Troque pelo definitivo.
 │   ├── icone.png  (opcional)         <- 512x512+, melhora a nitidez dos PNGs gerados
@@ -44,6 +44,8 @@ hexadesk/                             <- raiz do repositório GitHub "hexadesk"
 │   ├── hexadesk.config.json          <- nome, empresa, repositório (servidor e chave: secrets)
 │   ├── aplicar-marca.ps1             <- aplica a marca no fonte oficial do RustDesk
 │   ├── hexadesk-build.yml            <- workflow de build (copiado para o branch de build)
+│   ├── gerar-instaladores.ps1        <- gera os instaladores silenciosos de Cliente e Suporte (.exe)
+│   ├── instalador-exe/               <- lançador C# que transforma um .bat em .exe (pede administrador)
 │   └── gerar-variante.ps1            <- gera uma cópia com outro nome (ex.: ZuperDesk, para testes)
 ├── .github/workflows/
 │   └── hexadesk-sync.yml             <- verifica diariamente se saiu RustDesk novo
@@ -60,7 +62,7 @@ hexadesk/                             <- raiz do repositório GitHub "hexadesk"
 flowchart LR
     A[RustDesk oficial<br/>publica 1.5.5] -->|todo dia 06:00| B[hexadesk-sync.yml<br/>aplica a marca]
     B -->|push build/1.5.5.1| C[hexadesk-build.yml<br/>compila Windows]
-    C --> D[Release hexadesk-1.5.5-r1<br/>HexaDesk-1.5.5.1-x86_64.exe<br/>hexadesk.json<br/>instalar-hexadesk.bat]
+    C --> D[Release hexadesk-1.5.5-r1<br/>HexaDesk-1.5.5.1-x86_64.exe<br/>instalar-hexadesk-cliente.exe<br/>instalar-hexadesk-suporte.exe<br/>hexadesk.json]
     D -->|tarefa diária SYSTEM| E[Máquinas com HexaDesk<br/>baixam, conferem SHA256<br/>e atualizam]
 ```
 
@@ -69,10 +71,11 @@ flowchart LR
   ```json
   { "nome": "HexaDesk", "versao": "1.5.4.1", "versao_rustdesk": "1.5.4",
     "url": ".../HexaDesk-1.5.4.1-x86_64.exe", "sha256": "...",
-    "script_url": ".../instalar-hexadesk.bat", "script_sha256": "..." }
+    "script_url": "https://raw.githubusercontent.com/<dono>/hexadesk/<commit>/instalar-hexadesk.bat",
+    "script_sha256": "..." }
   ```
 - **Nas máquinas**, a tarefa `\HexaDesk\Atualizar` roda como SYSTEM no boot (+10 min) e uma vez por dia (12:00, com até 2 h de atraso aleatório para não sobrecarregar a rede). Ela executa a cópia do script em `C:\ProgramData\HexaDesk\` com `/auto`.
-- **O próprio script também se atualiza**: se o `instalar-hexadesk.bat` publicado mudar, a cópia em ProgramData é trocada (após conferir o SHA256).
+- **O próprio script também se atualiza**: o `script_url` aponta para o `instalar-hexadesk.bat` do repositório fixado no commit da publicação (endereço imutável; o `.bat` não vai para a release). Se mudar, a cópia em ProgramData é trocada (após conferir o SHA256).
 - **Para saber se há versão nova**:
   - a aba *Releases* do repositório;
   - `instalar-hexadesk.bat /status` em qualquer máquina;
@@ -110,7 +113,14 @@ Basta dar duplo clique em `instalar-hexadesk.bat` e aceitar o UAC. Logo no iníc
 - **Suporte**: o programa completo, para os técnicos.
 - Numa reinstalação, ENTER mantém o perfil atual. A tarefa automática nunca muda o perfil.
 
-**2. "Deseja aplicar uma senha?"** Digite uma senha (6 caracteres ou mais, sem espaços) ou deixe em branco para gerar uma aleatória na primeira instalação (ou manter a atual, se já instalado). A janela mostra o ID e a senha no final.
+**2. "Deseja aplicar uma senha?"** (só no perfil Suporte) Digite uma senha (6 caracteres ou mais, sem espaços) ou deixe em branco para gerar uma aleatória na primeira instalação (ou manter a atual, se já instalado). A janela mostra o ID e a senha no final.
+
+Configuração de senha de cada perfil (reaplicada em toda execução, inclusive pela tarefa diária):
+
+| Perfil | Aceitar sessões | Senha |
+|---|---|---|
+| Cliente | por senha e por clique (`approve-mode=password-click`) | só a de uso único (`verification-method=use-temporary-password`), que aparece na janela compacta |
+| Suporte | padrão | só a permanente (`verification-method=use-permanent-password`) |
 
 | Comando | O que faz |
 |---|---|
@@ -121,6 +131,22 @@ Basta dar duplo clique em `instalar-hexadesk.bat` e aceitar o UAC. Logo no iníc
 | `/auto` | Silencioso. É o modo usado pela tarefa agendada. |
 | `/manifesto <url ou arquivo>` | Usa outro manifesto (testes ou versão homologada). |
 | `/cliente` ou `/suporte` | Define o perfil sem perguntar (para implantação em massa). Também dá para fixar em `Perfil` no início do `.bat`. |
+| `/silencioso` | Não pergunta nada e fecha sozinho no fim (sem perfil = mantém o atual ou Cliente). Em erro, a janela espera até 30 s. |
+
+### Instaladores de Cliente e de Suporte (silenciosos)
+
+Para entregar a quem não deve responder perguntas (ex.: chamado pelo sistema em Delphi), há dois instaladores prontos, em `.exe`:
+
+| Arquivo | Perfil | Senha |
+|---|---|---|
+| `instalar-hexadesk-cliente.exe` | Cliente (compacto) | de uso único |
+| `instalar-hexadesk-suporte.exe` | Suporte (completo) | permanente aleatória, não exibida |
+
+- Cada `.exe` embute uma cópia do `.bat` principal com `Perfil` e `Silencioso` fixos e pede administrador (UAC) ao abrir. Essa cópia existe só durante a geração e durante a execução (pasta temporária, apagada no fim).
+- Abrem, instalam (ou atualizam/reparam), abrem o HexaDesk e fecham. Código de saída: `0` = ok, `2` = outra instalação em andamento, outro = erro (ver o log).
+- **Na release vão só os dois `.exe`**, gerados pelo job `instaladores` do build a partir do mesmo commit do script de manutenção. Nenhum `.bat` de cliente/suporte é gerado ou publicado.
+- Localmente: `.\build\gerar-instaladores.ps1` (gera só os dois `.exe` em `dist\`, que não vai para o git se estiver em `.git/info/exclude`).
+- Depois de instalada, a máquina segue a cópia publicada do script em ProgramData, como qualquer outra.
 
 O que ele faz, em ordem:
 1. Confere se é Windows 64 bits e impede duas execuções ao mesmo tempo.
@@ -129,8 +155,8 @@ O que ele faz, em ordem:
    - baixa para uma pasta temporária e confere o SHA256 (se não bater, para sem instalar);
    - para **só os processos que rodam de `C:\Program Files\HexaDesk\`** (nunca por nome de imagem, então o `rustdesk.exe` do outro programa nunca é encerrado);
    - executa `--silent-install printer=0`.
-4. Grava o perfil no registro, em `HKLM\SOFTWARE\HexaDesk`, valor `Perfil` (reinicia só o HexaDesk se mudou), garante o serviço `HexaDesk` automático e rodando, e reaplica as `Opcoes` da empresa. Servidor e chave já vêm travados no programa.
-5. Define a senha permanente: a digitada no início, se houver; senão, uma aleatória **apenas na primeira instalação**. A tarefa automática nunca pergunta nem troca a senha.
+4. Grava o perfil no registro, em `HKLM\SOFTWARE\HexaDesk`, valor `Perfil` (reinicia só o HexaDesk se mudou), garante o serviço `HexaDesk` automático e rodando, e reaplica as `Opcoes` do perfil (configuração de senha). Servidor e chave já vêm travados no programa.
+5. Só no Suporte, define a senha permanente: a digitada no início, se houver; senão, uma aleatória **apenas na primeira instalação**. A tarefa automática nunca pergunta nem troca a senha.
 6. Atualiza a cópia do script em ProgramData, registra a tarefa e grava `estado.json`.
 7. Apaga a pasta temporária e mostra o ID.
 
@@ -165,6 +191,8 @@ powershell -ExecutionPolicy Bypass -File .\testes\teste-completo.ps1
 | 13 | Sem internet | desconectar e rodar | Erro claro e nada alterado |
 | 14 | Perfil Cliente | instalar respondendo `C` | Janela pequena só com ID e senha; configurações só com Geral, Conta, Impressora e Sobre; sem campo para conectar em outro ID |
 | 15 | Troca de perfil | rodar o `.bat` de novo respondendo `S` | Reinicia só o HexaDesk e abre a janela completa |
+| 16 | Instalador Cliente | `instalar-hexadesk-cliente.exe` | Só o UAC, nenhuma pergunta; janela compacta com ID e senha de uso único; a janela do instalador fecha sozinha; código de saída 0 |
+| 17 | Instalador Suporte | `instalar-hexadesk-suporte.exe` | Nenhuma pergunta; janela completa; Segurança → "Utilizar senha permanente"; fecha sozinho |
 
 Log de cada execução: `C:\ProgramData\HexaDesk\instalador.log`.
 

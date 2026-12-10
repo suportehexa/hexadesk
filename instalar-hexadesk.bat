@@ -12,6 +12,8 @@ REM    /status          mostra versao instalada x disponivel e sai
 REM    /simular         mostra o que faria, sem alterar nada
 REM    /cliente         perfil Cliente (modo compacto), sem perguntar
 REM    /suporte         perfil Suporte (completo), sem perguntar
+REM    /silencioso      nao pergunta nada, mostra so a barra de progresso e nao
+REM                     pausa no fim (sem perfil = Cliente)
 REM    /desinstalar     remove somente o HexaDesk e os arquivos dele
 REM    /manifesto X     usa outro manifesto (URL ou arquivo) - para testes
 REM
@@ -46,20 +48,33 @@ $Cfg = @{
     # Manifesto publicado a cada versao pelo CI (release "latest" do repositorio).
     ManifestoUrl = 'https://github.com/suportehexa/hexadesk/releases/latest/download/hexadesk.json'
 
-    # Senha permanente aplicada SOMENTE na primeira instalacao.
+    # Senha permanente (so no perfil Suporte) aplicada SOMENTE na primeira instalacao.
     # Vazio = gera uma senha aleatoria (exibida no final). Atualizacoes nunca trocam a senha.
     SenhaPadrao  = ''
 
-    # Opcoes reaplicadas a cada execucao (instalacao, atualizacao e verificacao diaria).
-    # Servidor e chave vem embutidos e travados no programa (secrets do build).
-    Opcoes       = [ordered]@{
-        'verification-method' = 'use-permanent-password'
+    # Opcoes reaplicadas a cada execucao (instalacao, atualizacao e verificacao diaria),
+    # conforme o perfil. Servidor e chave vem embutidos e travados no programa (secrets do build).
+    #   cliente: aceita sessoes por senha e por clique; so senha de uso unico.
+    #   suporte: so senha permanente.
+    Opcoes       = @{
+        cliente = [ordered]@{
+            'approve-mode'        = 'password-click'
+            'verification-method' = 'use-temporary-password'
+        }
+        suporte = [ordered]@{
+            'verification-method' = 'use-permanent-password'
+        }
     }
 
     # Perfil: '' = pergunta na instalacao; 'cliente' ou 'suporte' = fixo (sem perguntar).
     #   cliente = modo compacto: so recebe conexoes, janela com ID e senha.
     #   suporte = completo: acessa outros computadores.
     Perfil       = ''
+
+    # $true = nao pergunta nada, mostra so a barra de progresso (o log completo
+    # continua no arquivo) e nao pausa no fim (o mesmo que /silencioso).
+    # Os instaladores de cliente e suporte (build\gerar-instaladores.ps1) vem com $true.
+    Silencioso   = $false
 
     # Horario da verificacao diaria de atualizacao (com atraso aleatorio de ate 2h).
     HoraDiaria   = '12:00'
@@ -83,10 +98,15 @@ for ($i = 0; $i -lt $argv.Count; $i++) {
         '/desinstalar' { $Modo = 'desinstalar' }
         '/cliente'     { $Cfg.Perfil = 'cliente' }
         '/suporte'     { $Cfg.Perfil = 'suporte' }
+        '/silencioso'  { $Cfg.Silencioso = $true }
         '/manifesto'   { $i++; if ($i -lt $argv.Count) { $Cfg.ManifestoUrl = $argv[$i] } }
         default        { Write-Host "Parametro desconhecido: $($argv[$i])"; exit 1 }
     }
 }
+
+$Silencioso = [bool]$Cfg.Silencioso
+$script:Pct = -1             # ultimo percentual mostrado na barra (modo silencioso)
+$script:BarraAtiva = $false  # a linha da barra esta aberta no console
 
 # ------------------------------------------------------------ caminhos
 $Nome      = $Cfg.Nome
@@ -116,7 +136,8 @@ function Confirmar-Nosso([string]$caminho) {
 # ------------------------------------------------------------ log / saida
 function Log([string]$msg, [string]$nivel = 'INFO') {
     $linha = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $nivel, $msg
-    if (-not $Auto) {
+    if (-not $Auto -and (-not $Silencioso -or $nivel -eq 'ERRO')) {
+        if ($script:BarraAtiva) { Write-Host ''; $script:BarraAtiva = $false }
         $cor = 'Gray'
         if ($nivel -eq 'ERRO') { $cor = 'Red' } elseif ($nivel -eq 'AVISO') { $cor = 'Yellow' } elseif ($nivel -eq 'OK') { $cor = 'Green' }
         Write-Host $msg -ForegroundColor $cor
@@ -131,6 +152,16 @@ function Log([string]$msg, [string]$nivel = 'INFO') {
     } catch {}
 }
 
+# Barra de progresso do modo silencioso: |||||||| 40%  (so avanca, nunca volta).
+function Progresso([int]$pct) {
+    if (-not $Silencioso -or $Auto -or $pct -le $script:Pct) { return }
+    if ($pct -gt 100) { $pct = 100 }
+    $script:Pct = $pct
+    $script:BarraAtiva = $true
+    $n = [int][Math]::Floor($pct / 2)
+    Write-Host -NoNewline ("`r" + ('|' * $n) + "$pct%" + (' ' * (54 - $n)))
+}
+
 # Executa uma acao que altera a maquina (ou so descreve, em /simular).
 function Acao([string]$descricao, [scriptblock]$bloco) {
     if ($Simular) { Log "[simular] $descricao" 'AVISO'; return $null }
@@ -141,7 +172,10 @@ function Acao([string]$descricao, [scriptblock]$bloco) {
 function Finalizar([int]$codigo) {
     if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue }
     if ($script:Trava) { try { $script:Trava.ReleaseMutex() } catch {}; $script:Trava.Dispose() }
-    if ($Modo -eq 'instalar' -and -not $Auto -and -not $Simular -and (Janela-Propria)) { Write-Host ''; try { Read-Host 'Pressione ENTER para fechar' | Out-Null } catch {} }
+    if ($Modo -eq 'instalar' -and -not $Auto -and -not $Simular -and (Janela-Propria)) {
+        if (-not $Silencioso) { Write-Host ''; try { Read-Host 'Pressione ENTER para fechar' | Out-Null } catch {} }
+        elseif ($codigo -ne 0) { Aguardar-Tecla 30 }   # silencioso: so espera para mostrar o erro
+    }
     exit $codigo
 }
 
@@ -158,13 +192,44 @@ function Janela-Propria {
     } catch { return $true }
 }
 
+# Espera uma tecla por no maximo N segundos (nunca trava quem chamou o instalador).
+function Aguardar-Tecla([int]$segundos) {
+    Write-Host ''
+    Write-Host "Esta janela fecha em $segundos segundos (ou pressione uma tecla)."
+    try {
+        for ($t = 0; $t -lt ($segundos * 10); $t++) {
+            if ([Console]::KeyAvailable) { [void][Console]::ReadKey($true); return }
+            Start-Sleep -Milliseconds 100
+        }
+    } catch { Start-Sleep -Seconds $segundos }
+}
+
 # ------------------------------------------------------------ utilitarios
 function Hash-Arquivo([string]$caminho) {
     (Get-FileHash -LiteralPath $caminho -Algorithm SHA256).Hash.ToLower()
 }
 
-function Baixar([string]$origem, [string]$destino) {
-    if ($origem -match '^https://') {
+# pctIni/pctFim: faixa da barra de progresso durante o download (modo silencioso).
+function Baixar([string]$origem, [string]$destino, [int]$pctIni = -1, [int]$pctFim = -1) {
+    if ($origem -match '^https://' -and $pctIni -ge 0 -and $Silencioso -and -not $Auto) {
+        $req = [Net.WebRequest]::Create($origem)
+        $req.Timeout = 600000
+        $resp = $req.GetResponse()
+        try {
+            $total = $resp.ContentLength
+            $entrada = $resp.GetResponseStream()
+            $saida = [IO.File]::Create($destino)
+            try {
+                $buf = New-Object byte[] 262144
+                $lido = [long]0
+                while (($qtd = $entrada.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $saida.Write($buf, 0, $qtd)
+                    $lido += $qtd
+                    if ($total -gt 0) { Progresso ($pctIni + [int][Math]::Floor(($pctFim - $pctIni) * $lido / $total)) }
+                }
+            } finally { $saida.Dispose(); $entrada.Dispose() }
+        } finally { $resp.Close() }
+    } elseif ($origem -match '^https://') {
         Invoke-WebRequest -Uri $origem -OutFile $destino -UseBasicParsing -TimeoutSec 600
     } elseif ($origem -match '^[a-z]+://') {
         throw "Somente HTTPS e permitido: $origem"
@@ -459,8 +524,10 @@ function Executar-Instalar {
         return 0
     }
 
+    Progresso 2
     Log "Consultando a versao publicada do $Nome..."
     $m = Ler-Manifesto
+    Progresso 8
     $versaoInstalada = $null
     if ($jaInstalado -and $estadoAnterior) { $versaoInstalada = $estadoAnterior.versao }
     $precisa = (-not $jaInstalado) -or ($versaoInstalada -ne $m.versao) -or (-not (Servico-Existe))
@@ -469,23 +536,26 @@ function Executar-Instalar {
 
     # Perfil: parametro (/cliente, /suporte) ou Cfg.Perfil; senao pergunta.
     # A tarefa automatica mantem o atual (sem registro = Suporte, como antes).
+    # Silencioso sem perfil: mantem o atual ou, na primeira vez, Cliente.
     $perfilAnterior = $null
     if ($estadoAnterior -and ($estadoAnterior.PSObject.Properties.Name -contains 'perfil')) { $perfilAnterior = [string]$estadoAnterior.perfil }
     $perfil = [string]$Cfg.Perfil
     if ($perfil -and $perfil -notin 'cliente', 'suporte') { throw "Perfil invalido: '$perfil' (use cliente ou suporte)." }
     if (-not $perfil) {
-        if (-not $Auto -and -not $Simular) { $perfil = Perguntar-Perfil $perfilAnterior }
+        if (-not $Auto -and -not $Simular -and -not $Silencioso) { $perfil = Perguntar-Perfil $perfilAnterior }
         elseif ($perfilAnterior) { $perfil = $perfilAnterior }
+        elseif ($Silencioso) { $perfil = 'cliente' }
         else { $perfil = 'suporte' }
     }
     Log "Perfil: $(Nome-Perfil $perfil)"
 
-    # Senha: perguntada no inicio (antes do download). Vazio = aleatoria na 1a vez,
-    # ou mantem a atual. A copia interna (SenhaPadrao) nao pergunta.
+    # Senha permanente (so Suporte): perguntada no inicio (antes do download).
+    # Vazio = aleatoria na 1a vez, ou mantem a atual. A copia interna (SenhaPadrao)
+    # e o modo silencioso nao perguntam. O Cliente usa so a senha de uso unico.
     $senhaDefinida = $false
     if ($estadoAnterior -and ($estadoAnterior.PSObject.Properties.Name -contains 'senha_definida')) { $senhaDefinida = [bool]$estadoAnterior.senha_definida }
     $senhaEscolhida = $null
-    if (-not $Auto -and -not $Simular -and -not $Cfg.SenhaPadrao) { $senhaEscolhida = Perguntar-Senha $senhaDefinida }
+    if (-not $Auto -and -not $Simular -and -not $Silencioso -and -not $Cfg.SenhaPadrao -and $perfil -eq 'suporte') { $senhaEscolhida = Perguntar-Senha $senhaDefinida }
 
     if (-not (Test-Path -LiteralPath $Dados)) { Acao "Criando $Dados" { New-Item -ItemType Directory -Path $Dados -Force | Out-Null } }
     if ((Test-Path -LiteralPath $Dados) -and -not $Simular) { Proteger-Pasta $Dados }
@@ -497,7 +567,8 @@ function Executar-Instalar {
         }
         $setup = Join-Path $Temp (Split-Path $m.url -Leaf)
         Acao "Baixando $Nome $($m.versao)" {
-            Baixar $m.url $setup
+            Baixar $m.url $setup 10 60
+            Progresso 60
             $h = Hash-Arquivo $setup
             if ($h -ne $m.sha256.ToLower()) { throw "SHA256 do instalador nao confere (esperado $($m.sha256), obtido $h). Nada foi instalado." }
             Log 'Arquivo verificado (SHA256 ok).' 'OK'
@@ -505,8 +576,10 @@ function Executar-Instalar {
         Acao "Instalando $Nome $($m.versao) (somente o $Nome e parado)" {
             if ($jaInstalado) { Parar-Nosso }
             # printer=0: nao instala a impressora virtual (driver compartilhado com o RustDesk).
+            Progresso 62
             $p = Start-Process -FilePath $setup -ArgumentList '--silent-install', 'printer=0' -PassThru -WindowStyle Hidden
             [void]$p.WaitForExit(300000)
+            Progresso 72
             for ($t = 0; $t -lt 90 -and -not ((Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $RegUninst)); $t++) { Start-Sleep -Seconds 2 }
             if (-not ((Test-Path -LiteralPath $Exe) -and (Test-Path -LiteralPath $RegUninst))) { throw "Instalacao nao encontrada em $PastaApp." }
             for ($t = 0; $t -lt 15 -and -not (Servico-Existe); $t++) { Start-Sleep -Seconds 2 }
@@ -520,6 +593,7 @@ function Executar-Instalar {
     }
 
     # ---- reparo / configuracao (toda execucao)
+    Progresso 80
     if (-not $Simular) {
         # O programa le o perfil ao iniciar: se mudou, reinicia so o HexaDesk.
         if (Gravar-Perfil $perfil) {
@@ -528,14 +602,16 @@ function Executar-Instalar {
         }
         Garantir-Servico
     }
+    Progresso 85
     Acao 'Aplicando politicas da empresa' {
-        foreach ($k in $Cfg.Opcoes.Keys) { App @('--option', $k, [string]$Cfg.Opcoes[$k]) | Out-Null }
+        $opcoes = $Cfg.Opcoes[$perfil]
+        foreach ($k in $opcoes.Keys) { App @('--option', $k, [string]$opcoes[$k]) | Out-Null }
     }
 
-    # Senha: a digitada sempre vale; sem senha digitada, so na primeira vez.
-    # A tarefa automatica (/auto) nunca troca a senha.
+    # Senha permanente (so Suporte): a digitada sempre vale; sem senha digitada,
+    # so na primeira vez. A tarefa automatica (/auto) nunca troca a senha.
     $senhaNova = $senhaEscolhida
-    if (-not $senhaNova -and -not $senhaDefinida -and -not $Auto) {
+    if (-not $senhaNova -and -not $senhaDefinida -and -not $Auto -and $perfil -eq 'suporte') {
         $senhaNova = $Cfg.SenhaPadrao
         if (-not $senhaNova) { $senhaNova = Nova-Senha }
     }
@@ -544,8 +620,11 @@ function Executar-Instalar {
         $senhaDefinida = $true
     }
 
+    Progresso 90
     Atualizar-Script $m
+    Progresso 94
     Acao 'Registrando a tarefa de atualizacao automatica' { Registrar-Tarefa }
+    Progresso 97
 
     if ($Simular) { Log 'Simulacao concluida: nada foi alterado.' 'OK'; return 0 }
 
@@ -558,7 +637,8 @@ function Executar-Instalar {
 
     $id = Obter-Id
     Log "$Nome $($m.versao) pronto. ID: $id" 'OK'
-    if (-not $Auto) {
+    Progresso 100
+    if (-not $Auto -and -not $Silencioso) {
         Write-Host ''
         Write-Host '=======================================================' -ForegroundColor Green
         Write-Host "  $Nome instalado e configurado!"
@@ -566,10 +646,14 @@ function Executar-Instalar {
         Write-Host "  Versao     : $($m.versao)"
         Write-Host "  Perfil     : $(Nome-Perfil $perfil)"
         Write-Host "  ID         : $id"
-        if ($senhaNova) { Write-Host "  Senha      : $senhaNova" } else { Write-Host '  Senha      : (mantida - nao foi alterada)' }
+        if ($perfil -eq 'cliente') { Write-Host '  Senha      : de uso unico (aparece na janela do HexaDesk)' }
+        elseif ($senhaNova) { Write-Host "  Senha      : $senhaNova" }
+        else { Write-Host '  Senha      : (mantida - nao foi alterada)' }
         Write-Host '  Atualizacao: automatica (tarefa agendada diaria)'
         Write-Host '=======================================================' -ForegroundColor Green
         if ($senhaNova) { Write-Host '  Anote o ID e a senha e envie ao suporte.' -ForegroundColor Yellow }
+    }
+    if (-not $Auto) {
         # Abre o app como o usuario logado (nao elevado).
         Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "`"$Exe`""
     }
@@ -588,7 +672,7 @@ try {
 } catch [Threading.AbandonedMutexException] {}
 
 New-Item -ItemType Directory -Path $Temp -Force | Out-Null
-if (-not $Auto) {
+if (-not $Auto -and -not $Silencioso) {
     Write-Host "=== $Nome - instalador (Hexainfo) ===" -ForegroundColor Cyan
     if ($Simular) { Write-Host '(modo simulacao: nada sera alterado)' -ForegroundColor Yellow }
 }

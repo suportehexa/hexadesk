@@ -28,6 +28,8 @@ build/hexadesk.config.json   nome, empresa, repositorio (sem servidor/chave)
 build/aplicar-marca.ps1      aplica TODAS as mudancas no fonte oficial do RustDesk
 build/hexadesk-build.yml     workflow de build (copiado para o branch build/<versao>)
 build/gerar-variante.ps1     gera copia com outro nome (ex.: ZuperDesk, o piloto)
+build/gerar-instaladores.ps1 gera instalar-hexadesk-cliente/-suporte.exe, silenciosos
+build/instalador-exe/        lancador C# (.bat embutido -> .exe que pede admin), compilado com o csc do Windows
 .github/workflows/hexadesk-sync.yml   verifica todo dia se saiu RustDesk novo
 marca/                       icone.ico, icone.png, logo*.png (direitos reservados, fora da AGPL)
 testes/verificar-isolamento.ps1  -Antes / -Depois: prova que o RustDesk ficou intacto
@@ -40,10 +42,26 @@ testes/teste-completo.ps1        retrato + instalacao + conferencia numa janela 
 2. **Build** (`hexadesk-build.yml`, disparado pelo push em `build/**`):
    - `preparar`: falha se `HX_SERVIDOR` ou `HX_CHAVE` estiver vazio.
    - `build`: workflow oficial enxugado; só o x64 conta. Leva de 40 a 70 min.
-   - `publicar`: cria a release `hexadesk-<rd>-r<rev>` com três arquivos: `HexaDesk-<versao>-x86_64.exe`, `instalar-hexadesk.bat` e o manifesto `hexadesk.json` (versão, url, sha256, script_url e script_sha256; sem servidor nem chave).
+   - `publicar`: cria a release `hexadesk-<rd>-r<rev>` com `HexaDesk-<versao>-x86_64.exe` e o manifesto `hexadesk.json` (versão, url, sha256, script_url e script_sha256; sem servidor nem chave). O `script_url` é o `instalar-hexadesk.bat` do branch padrão em `raw.githubusercontent.com/<repo>/<commit>/` (o `.bat` não vai para a release; o job confere o SHA256 do endereço público).
+   - `instaladores` (Windows, depois de `publicar`): roda `gerar-instaladores.ps1` no mesmo commit e anexa `instalar-hexadesk-cliente.exe` e `instalar-hexadesk-suporte.exe`. Falha aqui não impede a atualização das máquinas.
 3. **Máquinas**: a tarefa `\HexaDesk\Atualizar` (SYSTEM, no boot e diária) roda a cópia do `.bat` em `C:\ProgramData\HexaDesk\` com `/auto`. Ela lê o manifesto da release *latest*, confere o SHA256 e atualiza. O próprio `.bat` também se atualiza pelo manifesto.
 
-**Consequência:** qualquer mudança no `.bat` ou no `aplicar-marca.ps1` só chega às máquinas depois de um **sync com revisão nova**.
+**Consequência:** qualquer mudança no `.bat` ou no `aplicar-marca.ps1` só chega às máquinas depois de um **sync com revisão nova**. O `publicar` copia o `.bat` do **branch padrão** no momento da publicação.
+
+### Perfis e senha
+
+| Perfil | Opções (`$Cfg.Opcoes[<perfil>]`, reaplicadas em toda execução, inclusive `/auto`) | Senha permanente |
+|---|---|---|
+| cliente | `approve-mode=password-click`, `verification-method=use-temporary-password` | não gera nem pergunta |
+| suporte | `verification-method=use-permanent-password` | aleatória na 1a instalação (ou digitada) |
+
+Como a tarefa diária reaplica as opções, mudar a configuração de senha **exige** mudar o `.bat` publicado (sync com revisão nova); mudar só um instalador seria desfeito no dia seguinte.
+
+### Instaladores silenciosos (Cliente e Suporte)
+
+- `/silencioso` (ou `Silencioso = $true` no `$Cfg`): sem perguntas, sem pausa; em erro espera até 30 s. Sai com 0 = ok, 2 = outra execução, outro = erro.
+- `gerar-instaladores.ps1` monta numa pasta temporária uma cópia do `.bat` principal trocando só 3 linhas (cabeçalho, `Perfil`, `Silencioso`; exige `SenhaPadrao` vazia), compila os `.exe` com `build/instalador-exe` (recurso `instalador.bat`) e apaga a cópia: só os `.exe` saem.
+- Destino: o sistema em Delphi da empresa (executados manualmente). Na release vão **só os dois `.exe`** (job `instaladores`); não existem `.bat` de cliente/suporte fora do `.exe`. Localmente: `dist\` (`dist/` está em `.git/info/exclude`).
 
 ### O que o `aplicar-marca.ps1` muda no RustDesk
 
@@ -95,7 +113,7 @@ Cada substituição exige exatamente uma ocorrência; se o RustDesk mudar o trec
    - configurações só com Geral, Conta, Impressora e Sobre;
    - "Pronto" verde, que prova que servidor e chave vieram dos secrets.
 
-   A "Senha de uso único" aparece como `-` de propósito: `verification-method=use-permanent-password`.
+   No Cliente, a janela mostra a senha de uso único (`use-temporary-password`). No Suporte, a "Senha de uso único" aparece como `-` de propósito (`use-permanent-password`).
 
 Para ver a lista completa de cenários de teste, consulte a seção 6 do README.
 
@@ -150,7 +168,7 @@ Para ver a lista completa de cenários de teste, consulte a seção 6 do README.
 
 ## 8. Pendências e decisões em aberto
 
-- Repositório oficial: falta criar, definir o dono e cadastrar os 3 secrets.
+- Repositório oficial: `suportehexa/hexadesk` (público, AGPL-3.0), secrets cadastrados, release `hexadesk-1.5.5-r1` publicada e conferida em 2026-12-10. O usuário é colaborador e faz os commits e pushes.
 - Assinatura de código (certificado A1 da empresa num passo do build) para evitar alertas do SmartScreen.
 - Migrar os clientes que ainda usam o `.bat` antigo com a senha em texto puro.
 - Endurecimento do servidor (seção 7).
